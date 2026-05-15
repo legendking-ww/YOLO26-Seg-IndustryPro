@@ -1,0 +1,202 @@
+% !TEX program = xelatex
+% 中文 IEEE 会议稿：建议 XeLaTeX 编译两遍；bib 使用内置 thebibliography
+% 图占位：将 arch.pdf 置于同目录或修改下方 \includegraphics 路径
+
+\documentclass[conference]{IEEEtran}
+
+% 中文支持与常用包（顺序：先 ctex，再 hyperref 等）
+\usepackage[UTF8]{ctex}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\hyphenation{op-tical net-works semi-conduc-tor}
+
+\begin{document}
+
+\title{面向工业缺陷分割的 YOLO 网络空间增强与方向边缘门控方法}
+
+\author{\IEEEauthorblockN{作者姓名}
+\IEEEauthorblockA{\textit{学校或机构名称}\\
+Email: author@example.com}
+}
+
+\maketitle
+
+\begin{abstract}
+工业缺陷分割在智能制造中具有重要价值，但现有 YOLO 分割模型在应对微小缺陷和低对比度边缘时存在精度瓶颈。
+本文提出三种互补的改进模块：空间到深度卷积（SPD-Conv）用于保留细粒度空间信息，风车卷积注意力（PConv\_Att）增强多方向微小特征提取，以及方向引导边缘门控卷积（DEGConv）强化缺陷边缘定位。
+在 KolektorSDD2 数据集上，所提组合将 Mask mAP50 从基线 0.627 提升至 0.671（+7.0\%），Mask mAP50-95 从 0.265 提升至 0.282（+6.4\%），均在官方测试划分上以 \texttt{yolo segment val} 汇总为准。
+跨数据集实验中，在 NEU 六类缺陷数据上采用与 Kolektor 相同的训练—评测代码链；NEU 侧监督为由检测框展开得到的矩形实例区域（弱分割设定），与公开 NEU-SEG 真掩码不可直接对比。
+在该设定下，Kolektor 上训练得到的 DEG 权重经部分迁移至 NEU（\texttt{nc}=6，分割头重初始化）后，验证集曲线峰值未稳定超过同设定下的 COCO 预训练基线，表明边缘门控模块的收益与域及监督形态强相关，需在讨论中结合数据集特性解释。
+\end{abstract}
+
+\begin{IEEEkeywords}
+工业缺陷分割，YOLO，空间到深度卷积，风车卷积，方向边缘门控，跨数据集验证
+\end{IEEEkeywords}
+
+\section{引言}
+表面缺陷检测是工业生产中质量控制的关键环节，基于深度学习的实例分割方法能够提供较检测框更精细的缺陷区域，有利于后续工艺分析。
+YOLO 系列模型因其速度与精度的平衡被广泛用于实时工业视觉，但其分割版本在应对微小划痕、低对比度斑块等挑战时仍存在不足：其一，步长为 2 的下采样易削弱细小缺陷的空间细节；其二，常规卷积对模糊边缘的定位能力有限。
+
+为此，本文在 YOLOv8n-seg 架构上引入三个改进模块：SPD-Conv 替代骨干首层步长下采样以减轻信息丢失；融合风车形多方向卷积与通道注意力的 PConv\_Att 替换 C2f 中的 Bottleneck，增强对弥散状微小缺陷的感知；在骨干各阶段输出后插入 DEGConv，通过水平、垂直及对角方向卷积与可学习门控强化边缘特征。
+此外，我们曾探索基于 FFT 的频域对齐融合（FAA），但在工业缺陷数据与混合精度训练下不稳定，本文仅作负面经验记录，不作为最终方案。
+
+在 KolektorSDD2 换向器表面缺陷数据集上，本文方法将 Mask mAP50 从 0.627 提升至 0.671。在 NEU 数据上开展跨数据集实验时，严格记录数据格式（检测框转矩形多边形）、划分（验证集 \texttt{split=val}）及权重迁移方式，便于审稿与复现；NEU 数值定稿应以各实验 \texttt{best.pt} 的 \texttt{val} 汇总为准，训练曲线中的单 epoch 值仅作辅助分析。
+
+\section{相关工作}
+\subsection{YOLO 分割模型}
+YOLOv5、YOLOv8 等引入实例分割头，实现单阶段分割。YOLOv8-seg 采用解耦头预测掩码系数并与原型掩码结合，是高效基线，本文以其为起点。
+
+\subsection{小目标增强}
+SPD-Conv\cite{spdconv}通过空间到深度变换替代步长下采样，有利于保留细粒度信息。本文将其用于工业缺陷分割骨干的首层下采样替代，与检测文献中的小目标增强动机一致。
+
+\subsection{注意力与边缘增强}
+通道注意力（如 SE、CBAM）与多方向、条带状或大核卷积可增强结构感知。本文 DEGConv 采用分组方向卷积与门控，参数量可控，针对缺陷轮廓与边界对比度不足的场景设计。
+
+\section{方法}
+整体框架基于 YOLOv8n-seg，改进点如图~\ref{fig:arch} 所示，主要包括 SPD-Conv、PConv\_Att 与 DEGConv。实现与配置文件位于开源工程 \texttt{YOLO26-Seg-IndustryPro} 的本地 Ultralytics 分支中（路径见附录）。
+
+\begin{figure}[htbp]
+\centering
+% 【替换】将下方文件名改为你的框架图，如 PDF/PNG
+\includegraphics[width=\linewidth]{arch.pdf}
+\caption{整体网络架构示意：SPD-Conv 替代首层步长卷积；C2f 内 Bottleneck 替换为 PConv\_Att；DEGConv 插入各阶段之后（示意，以实际 YAML 为准）。}
+\label{fig:arch}
+\end{figure}
+
+\subsection{空间到深度卷积（SPD-Conv）}
+将输入特征按空间位置拆分为子图并在通道维拼接，再以 $1\times1$ 卷积压缩通道，使空间分辨率减半的同时尽量保留原始采样信息，用于替代骨干 stem 的 stride=2 卷积。
+
+\subsection{风车卷积注意力（PConv\_Att）}
+由水平、垂直及两条对角线方向的分组卷积构成风车形感受野，后接轻量通道注意力，并以残差形式嵌入 C2f，用于强化各向异性、近似高斯分布的微小缺陷响应。
+
+\subsection{方向引导边缘门控卷积（DEGConv）}
+在各 stage 输出后插入。四个方向分支经可学习门控加权求和，再与输入残差相加，在不改变张量空间尺寸与通道数的前提下增强边界与方向选择性：
+\begin{equation}
+\mathbf{F}_\text{out} = \sum_{i=1}^{4} (\mathbf{g}_i \cdot \text{Conv}_i(\mathbf{F}_\text{in})) + \mathbf{F}_\text{in}.
+\label{eq:deg}
+\end{equation}
+
+\subsection{频域对齐融合（FAA）的探索}
+曾在 Neck 中尝试基于 FFT 的相位对齐融合以缓解多尺度特征冲突。实验中发现混合精度下分类损失发散；关闭 AMP 并降低学习率后仍显著劣于基线。可能原因包括：工业纹理高频成分在相位操作中被破坏；频域模块随机初始化与预训练骨干分布失配。故不纳入最终方法。
+
+\section{实验}
+\subsection{数据集与评测协议}
+\textbf{KolektorSDD2：}换向器表面缺陷数据，图像约 $230\times630$，常见实验设定为单类缺陷分割；划分与数据 YAML 由工程脚本生成。指标在官方 \textbf{test} 划分上通过 \texttt{yolo segment val} 报告，输入 \texttt{imgsz}=640，\texttt{batch}=8，GPU 为 RTX 4060（与工程记录一致）。
+
+\textbf{NEU：}六类钢铁表面缺陷，图像约 $200\times200$。工程中所用标签源自 YOLO \textbf{检测}格式（\texttt{class cx cy w h}），经脚本 \texttt{scripts/neu\_det\_xywh\_to\_yolo\_seg.py} 转为四角归一化多边形以接入 YOLOv8-seg，属\textbf{由框构造的矩形实例监督}，与 NEU-SEG 像素级真值不同；划分仅有 train/val 时，指标在 \textbf{val} 上报告（\texttt{split=val}）。同目录下与 JPG 同名的 NPY 文件经验证为图像重复存储，非掩码。
+
+训练入口为 \texttt{train\_baseline.py}：默认 \texttt{imgsz}=640、\texttt{batch}=8；跨数据集迁移时使用 \texttt{--pretrained}（与 \texttt{--weights} 等价）加载 Kolektor 上 DEG 的 \texttt{best.pt}；因 \texttt{nc} 由 1 变为 6，检测/分割头与类别相关层重初始化，骨干与 neck 匹配层部分加载。
+
+\subsection{消融实验（KolektorSDD2，test）}
+表~\ref{tab:ablation} 给出 KolektorSDD2 测试集上主要结果。
+
+\begin{table}[htbp]
+\centering
+\caption{KolektorSDD2 测试集消融（Mask / Box mAP50）}
+\label{tab:ablation}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+模型 & Mask mAP50 & Mask mAP50-95 & Box mAP50 \\
+\midrule
+YOLOv8n-seg（基线） & 0.627 & 0.265 & 0.660 \\
++ SPD + PConv（微调） & 0.608 & 0.242 & 0.611 \\
++ SPD + PConv + DEG（best） & \textbf{0.671} & \textbf{0.282} & 0.678 \\
++ SPD + PConv + FAA & $\approx$0 & $\approx$0 & $\approx$0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+SPD+PConv 单独微调阶段在测试集上略低于基线，与微调轮次及数据分布有关；叠加 DEG 后分割指标明显提升。FAA 未收敛，表中近似为零。
+
+\subsection{跨数据集验证（NEU，val，弱分割监督）}
+表~\ref{tab:cross} 汇总跨数据集对比。\textbf{Kolektor 列为 test；NEU 列为 val，且为框展矩形后的分割监督。}
+
+\begin{table}[htbp]
+\centering
+\caption{跨数据集 Mask mAP50 对比}
+\label{tab:cross}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+模型 & KolektorSDD2（test） & NEU（val）$^{\dagger}$ \\
+\midrule
+YOLOv8n-seg（基线） & 0.627 & 0.713$^{\ddagger}$ \\
++ SPD + PConv + DEG（Kolektor 预训练迁移） & \textbf{0.671} & 0.685$^{\ddagger}$ \\
+\bottomrule
+\end{tabular}\\[0.4em]
+\footnotesize
+$^{\dagger}$NEU：六类、检测框转矩形多边形、无独立 test 时用 \texttt{split=val}；定稿请用 \texttt{best.pt} 的 \texttt{yolo segment val} 替换表中 NEU 列。\\
+$^{\ddagger}$来自训练日志 \texttt{results.csv} 中验证阶段 Mask mAP50(M) 的单 epoch 峰值（工程内部观察）：基线约在 epoch 53 附近达 $\sim$0.713；DEG 迁移约在 epoch 191 附近达 $\sim$0.685，且末段 epoch 存在回落至 $\sim$0.66 的波动。正式投稿前务必以 \texttt{best.pt} 一次完整 val 覆盖表中 NEU 数值。
+\end{table}
+
+与早期草稿中「NEU 上 DEG 取 0.690 近似值」相比，表~\ref{tab:cross} 已与仓库内 \texttt{results.csv} 阅读结果对齐；若你重新跑 val 得到不同数字，仅替换 NEU 列两格即可。
+
+\subsection{讨论}
+\begin{itemize}
+  \item \textbf{模块互补性：}SPD-Conv 保细节，PConv\_Att 强化弥散小目标，DEGConv 针对边界与方向对比度不足；在 Kolektor 上三者组合最优。
+  \item \textbf{域与监督形态：}NEU 为多类且本文使用框构造的矩形掩码，与 Kolektor 单类真掩码不同；DEG 自 Kolektor 迁移后未在 csv 峰值上稳定超过 COCO 预训练基线，说明边缘门控的收益依赖场景，需在论文中诚实讨论而非仅强调涨点。
+  \item \textbf{FAA 教训：}频域融合对工业纹理敏感，训练稳定性不足，后续需更谨慎的归一化与渐进式引入策略。
+  \item \textbf{小数据与划分：}微调阶段在 Kolektor 测试集上曾略低于基线，反映划分与早停对表面指标的影响；最终 DEG 仍超越基线。
+\end{itemize}
+
+\section{结论}
+本文针对工业缺陷分割中的小目标与模糊边缘问题，提出 SPD-Conv、PConv\_Att 与 DEGConv，在 KolektorSDD2 上取得 Mask mAP50 0.671。跨 NEU 实验在统一代码链下完成，并区分检测框弱分割与真掩码设定；迁移学习未在 NEU 验证峰值上带来优势，为方法适用边界提供实证。未来工作包括更稳定的频域设计、在真掩码 NEU-SEG 或其它工业集上补充验证，以及更系统的迁移学习超参搜索。
+
+\section*{致谢}
+% 【补充】资助号、合作企业或同事姓名
+感谢 XXX 的支持与帮助。
+
+\appendix
+\section*{附录：复现命令摘要（工程记录）}
+以下命令假定工作目录为项目根 \path{D:/project_DL/YOLO26-Seg-IndustryPro}；Kolektor 权重目录已重命名为 \path{runs/segment-Kolektor/}。
+
+\textbf{NEU 标签转换（备份原检测标签）：}
+\begin{verbatim}
+python scripts/neu_det_xywh_to_yolo_seg.py ^
+  --root datasets/NEU --splits train val --backup
+\end{verbatim}
+
+\textbf{NEU 基线训练：}
+\begin{verbatim}
+python train_baseline.py --model yolov8n-seg.pt ^
+  --data datasets/NEU/data.yaml --name neu_baseline ^
+  --epochs 200 --lr0 0.005 --batch 8 --patience 30
+\end{verbatim}
+
+\textbf{NEU + DEG 结构 + Kolektor best.pt：}
+\begin{verbatim}
+python train_baseline.py ^
+  --model ultralytics/ultralytics/cfg/models/v8/yolov8-seg-spd-pconv-deg.yaml ^
+  --pretrained runs/segment-Kolektor/yolov8n_spd_pconv_deg/weights/best.pt ^
+  --data datasets/NEU/data.yaml --name neu_deg ^
+  --epochs 200 --lr0 0.005 --batch 8 --patience 30
+\end{verbatim}
+
+\textbf{NEU 验证：}
+\begin{verbatim}
+yolo segment val model=runs/segment/neu_baseline/weights/best.pt ^
+  data=datasets/NEU/data.yaml split=val
+yolo segment val model=runs/segment/neu_deg/weights/best.pt ^
+  data=datasets/NEU/data.yaml split=val
+\end{verbatim}
+若 \texttt{best.pt} 位于 \path{runs/segment-NEU/} 等目录，请相应修改 \texttt{model=} 路径。更长的流程说明见同目录 \texttt{NEU\_cross\_dataset\_workflow.tex}。
+
+\begin{thebibliography}{00}
+\bibitem{spdconv}
+R. Sunkara and T. Luo, ``No More Strided Convolutions or Pooling: A New CNN Building Block for Low-Resolution Images and Small Objects,'' in \emph{Proc. ECML PKDD}, 2022.
+
+\bibitem{yolov8}
+Ultralytics, ``YOLOv8,'' \url{https://github.com/ultralytics/ultralytics}, 2023.
+
+\bibitem{kolektor}
+J. Bo\v{z}i\v{c} et al., ``Mixed supervision for surface-defect detection: from weakly to fully supervised learning,'' \emph{Computers in Industry}, vol.~129, p.~103459, 2021.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,280 @@
+% !TEX program = xelatex
+% 编译：xelatex NEU_cross_dataset_workflow.tex （两遍以稳定目录与引用）
+% 转 Word：pandoc NEU_cross_dataset_workflow.tex -o NEU_cross_dataset_workflow.docx
+%
+% 文档修订说明（与对话历史对齐，2026-05）：
+% - KolektorSDD2：test 集、imgsz=640、batch=8、device=0、本地 ultralytics 下的 segment val 数值已归档。
+% - NEU：实际为 YOLO 检测框标注；经脚本转为四角多边形以接入 YOLOv8-seg；与 NEU-SEG 真掩码设定不同。
+% - neu_baseline / neu_deg：results.csv 观察值已写入；正式发表请以 best.pt 的 yolo segment val 为准。
+
+\documentclass[UTF8,a4paper,11pt]{ctexart}
+
+\usepackage{geometry}
+\geometry{left=2.5cm,right=2.5cm,top=2.5cm,bottom=2.5cm}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!70!black}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!8},
+  showstringspaces=false,
+  columns=fullflexible
+}
+
+\title{NEU 跨数据集实例分割实验流程与结果记录\\{\large YOLO26-Seg-IndustryPro 工程备忘}}
+\author{（填写姓名或课题组）}
+\date{2026年5月（根据对话与仓库状态整理）}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+本文档汇总在本工程中将 \textbf{NEU} 接入 YOLOv8-seg 的完整流程：数据目录与标注格式判定、检测框到 YOLO 分割多边形标签的转换、\texttt{data.yaml} 与训练命令、自 \textbf{KolektorSDD2} 上 DEG 权重到 NEU（\texttt{nc}=6）的迁移方式，以及与 \textbf{Kolektor 测试集}上已跑通的基线/消融数值的对照。训练曲线中的指标来自 \texttt{results.csv}，具有验证集规模较小带来的方差；\textbf{论文定稿数值应以 \texttt{best.pt} 上 \texttt{yolo segment val} 的终端汇总为准}。
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%======================================================================
+\section{背景与目标}
+
+\subsection{动机}
+\begin{itemize}
+  \item KolektorSDD2 上训练、评测链路已跑通；将同一套代码迁移到 NEU，用于论文中的\textbf{跨数据集泛化}或\textbf{补充实验}。
+  \item NEU-DET 与 Kolektor 场景互补：NEU 约六类缺陷、图像约 $200\times200$；Kolektor 条带钢表面约 $230\times630$、常见设定为单类（\texttt{nc}=1）。
+\end{itemize}
+
+\subsection{本记录覆盖内容}
+数据落盘结构、标注语义（检测框 vs 真分割）、转换脚本与备份、\texttt{data.yaml}、\texttt{train\_baseline.py} 参数（含 \texttt{--pretrained}/\texttt{--weights}）、Kolektor 权重路径重命名（\texttt{runs/segment-Kolektor}）、验证命令、已观察到的训练曲线结论及论文表述注意点。
+
+%======================================================================
+\section{工程路径约定}
+
+\begin{table}[htbp]
+  \centering
+  \caption{常用路径（Windows 本机示例，可按实际修改）}
+  \begin{tabular}{ll}
+    \toprule
+    用途 & 路径 \\
+    \midrule
+    项目根目录 & \texttt{D:/project\_DL/YOLO26-Seg-IndustryPro} \\
+    NEU 数据根 & \texttt{datasets/NEU/} \\
+    Kolektor 数据配置 & \texttt{datasets/Kolektor/data.yaml} \\
+    Kolektor 实验输出（用户重命名后） & \texttt{runs/segment-Kolektor/} \\
+    NEU 实验输出（示例） & \texttt{runs/segment/} 或 \texttt{runs/segment-NEU/}（视训练时 \texttt{project} 而定） \\
+    本地 Ultralytics 源码 & \texttt{ultralytics/ultralytics/}（\texttt{train\_baseline.py} 已插入 \texttt{sys.path}） \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{KolektorSDD2 侧已归档结果（对话中已确认）}
+
+\subsection{评测设定}
+\begin{itemize}
+  \item 任务：\texttt{yolo segment val}
+  \item 数据：\texttt{datasets/Kolektor/data.yaml}，\textbf{\texttt{split=test}}
+  \item 图像尺寸 \texttt{imgsz=640}，\texttt{batch=8}，\texttt{device=0}（RTX 4060 笔记本环境描述）。
+\end{itemize}
+
+\subsection{Mask 指标摘录（测试集）}
+\begin{table}[htbp]
+  \centering
+  \caption{KolektorSDD2：Mask mAP（来自历史对话中终端/实验记录）}
+  \begin{tabular}{lcc}
+    \toprule
+    模型/权重 & mAP50 & mAP50-95 \\
+    \midrule
+    基线 \texttt{yolov8n-seg\_0512\_1636/best.pt} & 0.627 & 0.265 \\
+    SPD+PConv 微调 \texttt{yolov8n\_spd\_pconv\_finetune/best.pt} & 0.608 & 0.242 \\
+    \textbf{SPD+PConv+DEG} \texttt{yolov8n\_spd\_pconv\_deg/best.pt} & \textbf{0.671} & \textbf{0.282} \\
+    同上 \texttt{last.pt} & 0.659 & 0.275 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\noindent
+\textbf{说明：}上表用于与 NEU 实验并列讨论；若论文表格仅报告 Kolektor test，请再次用当前权重跑 \texttt{val} 以核对完全一致。
+
+%======================================================================
+\section{NEU 数据：格式、转换与配置}
+
+\subsection{目录与文件}
+\begin{lstlisting}
+datasets/NEU/
+  train/images/*.jpg
+  train/labels/*.txt
+  val/images/*.jpg
+  val/labels/*.txt
+\end{lstlisting}
+训练集标签文件数约 \textbf{1260}、验证集约 \textbf{180}（与转换脚本执行日志一致，便于核对）。
+
+\subsection{原始标注与 \texttt{.npy}}
+\begin{itemize}
+  \item \textbf{原始 \texttt{labels/*.txt}} 为 YOLO \textbf{检测}格式：每行 \texttt{<cls> <cx> <cy> <w> <h>}（归一化）。
+  \item 与图像同名的 \texttt{*.npy}（若存在）经验证与同分辨率 \texttt{*.jpg} 像素一致，\textbf{不是掩码}，分割训练可忽略。
+\end{itemize}
+
+\subsection{为何必须转换}
+Ultralytics 在读取标签时，以「每行列数是否大于 6 且非关键点格式」等规则区分检测行与分割多边形行。仅 5 列的检测行\textbf{不会}作为分割多边形加载，分割头监督会异常或退化为无效 mask，故需在训练前转为多边形行。
+
+\subsection{转换脚本与备份}
+\begin{lstlisting}
+python scripts/neu_det_xywh_to_yolo_seg.py ^
+  --root datasets/NEU --splits train val --backup
+\end{lstlisting}
+\begin{itemize}
+  \item 将每行检测框展开为\textbf{水平矩形四角}，共 8 个归一化坐标 + 类别列。
+  \item 原检测标签备份至各 split 下 \texttt{labels\_detect\_xywh\_backup/}。
+\end{itemize}
+
+\noindent\textbf{论文表述：}应写明监督为「由检测框构造的矩形实例区域」或\textbf{弱分割/框监督分割}，避免与公开 NEU-SEG 真掩码设定混为一谈。
+
+\subsection{\texttt{datasets/NEU/data.yaml}}
+\begin{lstlisting}
+path: D:/project_DL/YOLO26-Seg-IndustryPro/datasets/NEU
+train: train/images
+val: val/images
+nc: 6
+names:
+  0: crazing
+  1: inclusion
+  2: patches
+  3: pitted_surface
+  4: rolled-in_scale
+  5: scratches
+\end{lstlisting}
+当前配置\textbf{无独立 test} 时，验证请使用 \texttt{split=val}，勿使用 \texttt{split=test}。转换后若存在陈旧 \texttt{labels.cache}，建议删除后重训或重扫数据集。
+
+%======================================================================
+\section{训练：\texttt{train\_baseline.py}}
+
+\subsection{要点}
+\begin{itemize}
+  \item 预训练权重：\texttt{--pretrained PATH}；与官方习惯一致，\texttt{--weights PATH} 已设为\textbf{别名}（二者等价）。
+  \item DEG 结构必须使用仓库内 YAML 的\textbf{完整相对路径}，例如：\\
+  \texttt{ultralytics/ultralytics/cfg/models/v8/yolov8-seg-spd-pconv-deg.yaml}
+  \item 默认超参（脚本内）：\texttt{imgsz=640}，\texttt{batch=8}，\texttt{device=0}，\texttt{epochs} 默认 300（下列命令显式指定 200 与历史实验一致）。
+\end{itemize}
+
+\subsection{NEU 基线（COCO 预训练 \texttt{yolov8n-seg.pt}）}
+\begin{lstlisting}
+cd D:\project_DL\YOLO26-Seg-IndustryPro
+
+python train_baseline.py `
+  --model yolov8n-seg.pt `
+  --data datasets/NEU/data.yaml `
+  --name neu_baseline `
+  --epochs 200 --lr0 0.005 --batch 8 --patience 30
+\end{lstlisting}
+
+\subsection{NEU + DEG + Kolektor \texttt{best.pt}（跨数据集迁移）}
+Kolektor 权重在用户将 \texttt{runs/segment} 重命名为 \texttt{runs/segment-Kolektor} 后，典型路径为：
+\begin{lstlisting}
+runs/segment-Kolektor/yolov8n_spd_pconv_deg/weights/best.pt
+\end{lstlisting}
+
+\begin{lstlisting}
+python train_baseline.py `
+  --model ultralytics/ultralytics/cfg/models/v8/yolov8-seg-spd-pconv-deg.yaml `
+  --pretrained runs/segment-Kolektor/yolov8n_spd_pconv_deg/weights/best.pt `
+  --data datasets/NEU/data.yaml `
+  --name neu_deg `
+  --epochs 200 --lr0 0.005 --batch 8 --patience 30
+\end{lstlisting}
+
+\subsection{\texttt{nc} 与部分加载权重}
+Kolektor 常见 \texttt{nc=1}，NEU \texttt{nc=6}。加载 \texttt{.pt} 时，与类别通道相关的检测/分割头\textbf{形状不匹配则跳过或重初始化}；骨干与 neck 中名称与形状一致的层可迁移。方法学上属常规迁移学习，论文中建议简短声明。
+
+%======================================================================
+\section{评测命令}
+
+\subsection{NEU（验证集）}
+\begin{lstlisting}
+yolo segment val model=runs/segment/neu_baseline/weights/best.pt ^
+  data=datasets/NEU/data.yaml split=val
+
+yolo segment val model=runs/segment/neu_deg/weights/best.pt ^
+  data=datasets/NEU/data.yaml split=val
+\end{lstlisting}
+若 \texttt{best.pt} 实际位于 \texttt{runs/segment-NEU/neu\_deg/} 等目录，仅替换 \texttt{model=} 路径。
+
+\subsection{可选脚本}
+仓库中 \texttt{scripts/eval\_test\_checkpoints.py} 可按需将 \texttt{DATA} 改为 \texttt{datasets/NEU/data.yaml} 以批量评测多个权重。
+
+%======================================================================
+\section{NEU 训练曲线观察（\texttt{results.csv}，非替代正式 val）}
+
+以下摘自对话中对 \texttt{runs/segment/neu\_baseline/results.csv} 与 \texttt{runs/segment/neu\_deg/results.csv} 的阅读结论；验证集仅 180 张图，P/R 与 mAP 曲线抖动属正常现象。\textbf{表格定稿请以 \texttt{best.pt} + \texttt{yolo segment val} 输出为准。}
+
+\begin{table}[htbp]
+  \centering
+  \caption{NEU：训练过程 Mask 指标观察（csv 单 epoch，供内部讨论）}
+  \begin{tabular}{lp{8.5cm}}
+    \toprule
+    实验 & 观察摘要 \\
+    \midrule
+    \texttt{neu\_baseline} &
+    Mask mAP50(M) 在验证集上曾出现约 \textbf{0.713} 的单 epoch 峰值（约第 53 epoch 附近）；mAP50-95(M) 同阶约 \textbf{0.37} 量级。 \\
+    \texttt{neu\_deg}（Kolektor DEG 预训练） &
+    全程 200 epoch 训练中，Mask mAP50(M) 中后期约在 \textbf{0.66--0.69} 波动；曾观测到约第 191 epoch 附近 \textbf{0.685} 量级；第 200 epoch 末端约 \textbf{0.66}。整体\textbf{未稳定超过} \texttt{neu\_baseline} 的 csv 峰值，跨域预训练在本设定下未带来收益，适合写入讨论或消融。 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{论文用跨数据集表示例（占位，数值待 val 填）}
+
+\begin{table}[htbp]
+  \centering
+  \caption{跨数据集对比表模板（Mask mAP50 为例）}
+  \begin{tabular}{lcc}
+    \toprule
+    方法 & KolektorSDD2（test） & NEU（val，弱分割监督） \\
+    \midrule
+    YOLOv8n-seg 基线 & 0.627 & （\texttt{neu\_baseline best.pt val}） \\
+    + SPD+PConv+DEG（本工作） & \textbf{0.671} & （\texttt{neu\_deg best.pt val}） \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{后续改进（可选）}
+
+\begin{enumerate}
+  \item \texttt{imgsz} 试 320 等与原图 $200\times200$ 更接近的尺寸，减轻无效放大。
+  \item 微调阶段 \texttt{--freeze} 若干层再解冻，或调整 \texttt{lr0}、\texttt{warmup\_epochs}、\texttt{patience}。
+  \item 若取得 NEU 真分割标注，应废弃「框转矩形」流程并重训全套基线。
+\end{enumerate}
+
+%======================================================================
+\section{相关文件索引}
+
+\begin{tabular}{ll}
+  \toprule
+  说明 & 路径 \\
+  \midrule
+  NEU 数据配置 & \texttt{datasets/NEU/data.yaml} \\
+  检测框转 YOLO 分割标签 & \texttt{scripts/neu\_det\_xywh\_to\_yolo\_seg.py} \\
+  训练入口 & \texttt{train\_baseline.py} \\
+  DEG YAML & \texttt{ultralytics/ultralytics/cfg/models/v8/yolov8-seg-spd-pconv-deg.yaml} \\
+  本报告 & \texttt{reports/NEU\_cross\_dataset\_workflow.tex} \\
+  \bottomrule
+\end{tabular}
+
+\vspace{1.2em}
+\noindent\rule{\textwidth}{0.4pt}
+
+\noindent\textbf{导出 Word：}\quad
+\texttt{pandoc NEU\_cross\_dataset\_workflow.tex -o NEU\_cross\_dataset\_workflow.docx}
+
+\noindent\textbf{编译 PDF：}\quad
+\texttt{xelatex NEU\_cross\_dataset\_workflow.tex}（执行两遍）
+
+\end{document}

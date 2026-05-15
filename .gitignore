@@ -1,0 +1,78 @@
+# ----- 权重与导出（大文件）-----
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.engine
+*.mlmodel
+*.torchscript
+*.pb
+*.tflite
+*.weights
+
+# ----- 训练产物（含 best.pt、曲线、缓存）-----
+runs/
+wandb/
+
+# ----- 仓库根目录 data/（本地测试图、pyb 等，体积大勿提交）-----
+/data/
+
+# ----- 数据集图像与缓存（保留 labels 文本与 data.yaml 等小文件）-----
+datasets/**/images/
+datasets/**/*.jpg
+datasets/**/*.jpeg
+datasets/**/*.png
+datasets/**/*.webp
+datasets/**/*.bmp
+datasets/**/*.tif
+datasets/**/*.tiff
+datasets/**/*.npy
+datasets/**/labels.cache
+datasets/**/*.npz
+
+# ----- Python / 环境 -----
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# ----- IDE / 本机 -----
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ----- LaTeX 编译垃圾 -----
+*.aux
+*.lof
+*.log
+*.lot
+*.fls
+*.out
+*.toc
+*.fmt
+*.fot
+*.cb
+*.cb2
+.*.lb
+*.synctex.gz
+*.fdb_latexmk
+
+# ----- Jupyter -----
+.ipynb_checkpoints/
+
+# ----- 其他 -----
+*.zip
+*.tar
+*.tar.gz
+*.7z

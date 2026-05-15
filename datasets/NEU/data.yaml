@@ -1,0 +1,13 @@
+# NEU：当前仓库为 train/images + train/labels、val/images + val/labels（已由 scripts/neu_det_xywh_to_yolo_seg.py 将检测框转为四角多边形，供 YOLOv8-seg 训练）。
+path: D:/project_DL/YOLO26-Seg-IndustryPro/datasets/NEU
+train: train/images
+val: val/images
+
+names:
+  0: crazing
+  1: inclusion
+  2: patches
+  3: pitted_surface
+  4: rolled-in_scale
+  5: scratches
+nc: 6

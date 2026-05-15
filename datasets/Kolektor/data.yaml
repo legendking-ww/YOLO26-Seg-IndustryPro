@@ -1,0 +1,9 @@
+# 由 scripts/kolektor_to_yolo_seg.py 生成
+path: D:/project_DL/YOLO26-Seg-IndustryPro/datasets/Kolektor
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: defect
+nc: 1
